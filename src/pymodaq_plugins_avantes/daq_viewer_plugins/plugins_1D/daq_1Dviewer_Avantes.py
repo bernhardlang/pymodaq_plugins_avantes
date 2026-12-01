@@ -29,6 +29,10 @@ class DAQ_1DViewer_Avantes(DAQ_Viewer_base):
           'min': 0, 'max': 2046, 'value': 0 },
         { 'title': 'Last Pixel', 'name': 'last_pixel', 'type': 'int',
           'min': 1, 'max': 2047, 'value': 2047 },
+        { 'title': 'Triggered', 'name': 'triggered', 'type': 'bool',
+          'value': False },
+        { 'title': 'Average', 'name': 'average', 'type': 'int', 'min': 1,
+          'value': 100 },
     ] + [ {'title': 'Output %d:' % (i + 1), 'name': 'output_%d' % (i + 1),
            'type': 'led_push', 'value': False,
            'tip': 'Logic level on putput %d' % (i + 1) } \
@@ -57,6 +61,10 @@ class DAQ_1DViewer_Avantes(DAQ_Viewer_base):
         elif param.name() == 'last_pixel':
             self.controller.set_pixel_boundary(last_pixel=param.value())
             self.x_axis = self.get_x_axis()
+        elif param.name() == 'triggered':
+            self.controller.set_triggered(param.value())
+        elif param.name() == 'average':
+            self.controller.set_average(param.value())
 
     def ini_detector(self, controller=None):
         """Detector communication initialization
@@ -86,12 +94,18 @@ class DAQ_1DViewer_Avantes(DAQ_Viewer_base):
                 return info, False
 
             self.x_axis = self.get_x_axis()
-            dfp = DataFromPlugins(name='Avantes',
+            dfp1 = DataFromPlugins(name='Avantes',
                                   data=[np.zeros(len(self.x_axis))],
                                   dim='Data1D', axes=[self.x_axis],
-                                  labels=['Avantes-Signal'])
-            self.dte_signal_temp.emit(DataToExport(name='Avantes', data=[dfp]))
+                                  labels=['mean'])
+            dfp2 = DataFromPlugins(name='Avantes',
+                                  data=[np.zeros(len(self.x_axis))],
+                                  dim='Data1D', axes=[self.x_axis],
+                                  labels=['rms'])
+            self.dte_signal_temp.emit(DataToExport(name='Avantes',
+                                                   data=[dfp1, dfp2]))
             self.controller.set_default_config()
+            self.controller.set_average(self.settings['average'])
         else:
             self.controller = controller
 
@@ -126,16 +140,18 @@ class DAQ_1DViewer_Avantes(DAQ_Viewer_base):
             Number of hardware averaging.
         """
 
-        data,timestamp = self.controller.grab_spectrum()
+        data,rms,timestamp = self.controller.grab_spectrum()
 
         dwa0D_timestamp = \
             DataRaw('timestamp', units='dimensionless',
                     data=np.array([timestamp]))
 
-        dfp = DataFromPlugins(name='Avantes', data=data, dim='Data1D',
-                              labels=['data'], axes=[self.x_axis])
+        dfp1 = DataFromPlugins(name='Avantes', data=data, dim='Data1D',
+                              labels=['mean'], axes=[self.x_axis])
+        dfp2 = DataFromPlugins(name='Avantes', data=rms, dim='Data1D',
+                              labels=['rms'], axes=[self.x_axis])
         self.dte_signal.emit(DataToExport(name='spectrum',
-                                          data=[dfp, dwa0D_timestamp]))
+                                          data=[dfp1, dfp2, dwa0D_timestamp]))
  
     def stop(self):
         self.controller.abort_measurement()

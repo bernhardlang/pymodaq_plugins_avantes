@@ -125,7 +125,7 @@ class AvantesController:
 
         self._measurement_config.m_StartPixel = 0
         self._measurement_config.m_StopPixel = self._number_of_pixels - 1
-        self._measurement_config.m_IntegrationTime = 100 # in ms
+        self._measurement_config.m_IntegrationTime = 0.1 # in ms
         self._measurement_config.m_IntegrationDelay = 0
         self._measurement_config.m_NrAverages = 1
         self._measurement_config.m_CorDynDark_m_Enable = 0
@@ -141,6 +141,7 @@ class AvantesController:
         self._measurement_config.m_Control_m_LaserDelay = 0
         self._measurement_config.m_Control_m_LaserWidth = 0
         self._measurement_config.m_Control_m_LaserWaveLength = 0.0
+        #self._measurement_config.m_Control_m_StoreToRam = 0
         self._measurement_config.m_Control_m_StoreToRam = 0
         result = avaspec.AVS_PrepareMeasure(self._device_handle,
                                             self._measurement_config)
@@ -151,6 +152,16 @@ class AvantesController:
 
         time.sleep(0.001)
 
+    def set_triggered(self, triggered: bool):
+        self._measurement_config.m_Trigger_m_Mode = 2 if triggered else 0
+        result = avaspec.AVS_PrepareMeasure(self._device_handle,
+                                            self._measurement_config)
+        
+    def set_average(self, n_samples: int):
+        self._measurement_config.m_Control_m_StoreToRam = n_samples
+        result = avaspec.AVS_PrepareMeasure(self._device_handle,
+                                            self._measurement_config)
+        
     def set_integration_time(self, integration_time: float):
         """
         Set the integration time in [ms]
@@ -273,6 +284,12 @@ class AvantesController:
         return np.array_split(np.array(full_scale), 2)[0]\
             [self._first_pixel:self._last_pixel]
 
+    def _get_one_spectrum(self):
+        timestamp, full_data = avaspec.AVS_GetScopeData(self._device_handle)
+        self._scan_count += 1
+        return timestamp, \
+            np.array_split(full_data, 2)[0][self._first_pixel:self._last_pixel]
+
     def grab_spectrum(self):
         """
         Read the spectrum from the Avantes Spectrometer
@@ -282,25 +299,53 @@ class AvantesController:
         -------
                 none, only update globals_vars
         """
+        n_samples = self._measurement_config.m_Control_m_StoreToRam
         avaspec.AVS_Measure(self._device_handle, 0, 1)
         # NB: return: SUCCESS = 0 or FAILURE <> 0; not currently used
-        time.sleep(0.005)
-        time.sleep(self._measurement_config.m_IntegrationTime/1000)
-        # at least wait for the integration time !
-        # we wait the measurement ends
-        while avaspec.AVS_PollScan(self._device_handle):
+        time.sleep(max(0.005, self._measurement_config.m_IntegrationTime/1000))
+          # at least wait for the integration time !
+        while not avaspec.AVS_PollScan(self._device_handle):
             time.sleep(0.005)
 
-        # we get the data with internal timestamp of the device
-        # which is currently not used
-        data = avaspec.AVS_GetScopeData(self._device_handle)
-        full_spectrometer_y_values = np.array(data[1])
-
-        # get only 2048 elements by splitting in 2
-        result = np.array_split(full_spectrometer_y_values, 2)[0]
+        timestamp, sum_data = self._get_one_spectrum()
+        sum_squares = sum_data**2
         self._scan_count += 1
-        time.sleep(0.001)
-        return result[self._first_pixel:self._last_pixel],data[0]
+
+        if n_samples:
+            for i in range(1, n_samples):
+                t, d = self._get_one_spectrum()
+                sum_data += d
+                sum_squares += d**2
+
+            data = sum_data / n_samples
+
+            return data, \
+                np.sqrt((n_samples * sum_squares - sum_data**2)
+                        / (n_samples * (n_samples - 1))),  \
+                timestamp
+
+        return sum_data, np.zeros(len(sum_data)), timestamp
+
+    def grab_spectra(self):
+        n_spectra = self._measurement_config.m_Control_m_StoreToRam
+
+        # Start acquisition: one request, N externally triggered scans
+        result = avaspec.AVS_Measure(self._device_handle, 0, 1)
+
+        if result != 0:
+            raise RuntimeError(f"AVS_Measure failed: {result}")
+
+        # Wait until the batch is available
+        while not avaspec.AVS_PollScan(self._device_handle):
+            time.sleep(0.001)
+
+        spectra = []
+        timestamps = []
+
+        for _ in range(n_spectra):
+            data = avaspec.AVS_GetScopeData(self._device_handle)
+
+            timestamps.append(data[0])
 
     def abort_measurement(self):
         """
